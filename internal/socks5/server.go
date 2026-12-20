@@ -4,7 +4,7 @@ package socks5
 import (
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"time"
 )
@@ -50,35 +50,48 @@ func (s *Server) Serve(listener net.Listener) error {
 
 func (s *Server) handle(client net.Conn) {
 	defer client.Close()
+	remoteAddr := client.RemoteAddr().String()
+	localAddr := client.LocalAddr().String()
+	slog.Debug("client connected", "remote", remoteAddr, "local", localAddr)
 	if err := handshake(client); err != nil {
-		log.Printf("SOCKS5 handshake: %v", err)
+		slog.Warn("SOCKS5 handshake failed", "remote", remoteAddr, "error", err)
 		return
 	}
+	slog.Debug("SOCKS5 handshake completed", "remote", remoteAddr, "method", "no_auth")
 
 	target, command, err := readRequest(client)
 	if err != nil {
-		log.Printf("SOCKS5 request: %v", err)
+		slog.Warn("SOCKS5 request failed", "remote", remoteAddr, "error", err)
 		if isUnsupportedAddress(err) {
-			_ = writeReply(client, replyAddressUnsupported)
+			if replyErr := writeReply(client, replyAddressUnsupported); replyErr != nil {
+				slog.Warn("failed to send address error reply", "remote", remoteAddr, "error", replyErr)
+			}
 		}
 		return
 	}
+	slog.Debug("SOCKS5 request received", "remote", remoteAddr, "command", commandName(command), "command_code", command, "target", target)
 	if command != commandConnect {
-		_ = writeReply(client, replyCommandUnsupported)
-		log.Printf("unsupported SOCKS5 command: %d", command)
+		slog.Warn("unsupported SOCKS5 command", "remote", remoteAddr, "command", command)
+		if err := writeReply(client, replyCommandUnsupported); err != nil {
+			slog.Warn("failed to send command error reply", "remote", remoteAddr, "error", err)
+		}
 		return
 	}
 
+	slog.Debug("dialing target", "target", target, "mode", dialMode(s.options.UpstreamAddr))
 	remote, err := s.dial(target)
 	if err != nil {
-		_ = writeReply(client, replyGeneralFailure)
-		log.Printf("dial %s: %v", target, err)
+		if replyErr := writeReply(client, replyGeneralFailure); replyErr != nil {
+			slog.Warn("failed to send connection error reply", "remote", remoteAddr, "error", replyErr)
+		}
+		slog.Warn("target connection failed", "target", target, "error", err)
 		return
 	}
 	defer remote.Close()
+	slog.Info("target connected", "remote", remoteAddr, "target", target, "via_upstream", s.options.UpstreamAddr != "")
 
 	if err := writeReply(client, replySuccess); err != nil {
-		log.Printf("SOCKS5 reply: %v", err)
+		slog.Error("failed to send SOCKS5 reply", "remote", remoteAddr, "error", err)
 		return
 	}
 	proxy(client, remote)
@@ -93,8 +106,9 @@ func (s *Server) dial(target string) (net.Conn, error) {
 
 func proxy(client, remote net.Conn) {
 	errors := make(chan error, 2)
-	copyDirection := func(dst, src net.Conn) {
-		_, err := io.Copy(dst, src)
+	copyDirection := func(direction string, dst, src net.Conn) {
+		started := time.Now()
+		bytesCopied, err := io.Copy(dst, src)
 		if closeWriter, ok := dst.(interface{ CloseWrite() error }); ok {
 			if closeErr := closeWriter.CloseWrite(); err == nil {
 				err = closeErr
@@ -102,13 +116,32 @@ func proxy(client, remote net.Conn) {
 		} else {
 			_ = dst.Close()
 		}
+		if err != nil {
+			slog.Warn("proxy direction ended with error", "direction", direction, "bytes", bytesCopied, "duration", time.Since(started), "error", err)
+		} else {
+			slog.Debug("proxy direction completed", "direction", direction, "bytes", bytesCopied, "duration", time.Since(started))
+		}
 		errors <- err
 	}
-	go copyDirection(client, remote)
-	go copyDirection(remote, client)
+	go copyDirection("target_to_client", client, remote)
+	go copyDirection("client_to_target", remote, client)
 	for range 2 {
-		if err := <-errors; err != nil {
-			log.Printf("proxy copy: %v", err)
-		}
+		<-errors
 	}
+}
+
+func commandName(command byte) string {
+	switch command {
+	case commandConnect:
+		return "connect"
+	default:
+		return "unknown"
+	}
+}
+
+func dialMode(upstream string) string {
+	if upstream == "" {
+		return "direct"
+	}
+	return "upstream"
 }

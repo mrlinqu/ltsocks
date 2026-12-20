@@ -16,11 +16,11 @@ func dialViaUpstream(upstream, target string, timeout time.Duration) (net.Conn, 
 	}
 	if err := upstreamHandshake(conn); err != nil {
 		_ = conn.Close()
-		return nil, err
+		return nil, fmt.Errorf("upstream handshake: %w", err)
 	}
 	if err := upstreamConnect(conn, target); err != nil {
 		_ = conn.Close()
-		return nil, err
+		return nil, fmt.Errorf("upstream CONNECT: %w", err)
 	}
 	return conn, nil
 }
