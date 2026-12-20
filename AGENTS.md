@@ -1,34 +1,34 @@
-# ltsocks contributor guide
+# Руководство по поддержке ltsocks
 
-## Project purpose
+## Назначение проекта
 
-`ltsocks` is a small Go SOCKS5 TCP proxy. It currently accepts the no-authentication method and implements `CONNECT`, with direct outbound connections or an optional SOCKS5 upstream.
+`ltsocks` — лёгкий TCP-прокси SOCKS5 на Go. Сейчас он поддерживает метод без аутентификации и команду `CONNECT`, подключаясь напрямую или через необязательный upstream SOCKS5-прокси.
 
-## Layout
+## Структура проекта
 
-- `cmd/ltsocks` contains process setup, command-line flags, environment defaults, listener creation, and logging startup errors.
-- `internal/socks5/server.go` contains server options, listener acceptance, request handling, dialing selection, and bidirectional forwarding.
-- `internal/socks5/protocol.go` contains SOCKS5 handshake and client request/reply encoding.
-- `internal/socks5/upstream.go` contains the SOCKS5 client exchange used to connect through an upstream proxy.
-- `go.mod` declares the canonical module path: `github.com/mrlinqu/ltsocks`.
+- `cmd/ltsocks` содержит настройку процесса, флаги командной строки, значения по умолчанию из переменных окружения, создание listener и журналирование ошибок запуска.
+- `internal/socks5/server.go` отвечает за параметры сервера, приём подключений, обработку запросов, выбор способа подключения и двунаправленную передачу данных.
+- `internal/socks5/protocol.go` содержит SOCKS5 handshake, разбор запросов клиента и формирование ответов.
+- `internal/socks5/upstream.go` содержит обмен с upstream SOCKS5-прокси.
+- `go.mod` задаёт канонический путь модуля: `github.com/mrlinqu/ltsocks`.
 
-Keep command-line concerns out of `internal/socks5`. Keep wire-format parsing and encoding in `protocol.go`; upstream protocol handling belongs in `upstream.go`. Add dependencies only when the standard library does not provide a clear solution.
+Не размещайте логику командной строки в `internal/socks5`. Разбор и кодирование протокола должны находиться в `protocol.go`, обмен с upstream — в `upstream.go`. Добавляйте зависимости, только если в стандартной библиотеке нет подходящего решения.
 
-## Protocol and behavior
+## Протокол и поведение
 
-- Preserve correct SOCKS5 version, command, address-type, and reply handling.
-- Read network protocol data with `io.ReadFull` or an equivalent length-checked method. Handle short writes instead of assuming one `Write` transmits the entire message.
-- Close connections on every failed dial or negotiation path.
-- Maintain half-close behavior while proxying so one direction can finish without prematurely discarding data in the other direction.
-- This project currently has no authentication, UDP ASSOCIATE, or BIND support. Update the README and this guide when adding user-visible capabilities.
+- Сохраняйте корректную обработку версии SOCKS5, команд, типов адресов и кодов ответа.
+- Читайте сетевые данные через `io.ReadFull` или эквивалентный метод с проверкой длины. Учитывайте частичную запись: один вызов `Write` не всегда отправляет все данные.
+- Закрывайте соединения при любой ошибке подключения или согласования протокола.
+- При проксировании сохраняйте полузакрытие соединения: завершение передачи в одном направлении не должно преждевременно отбрасывать данные в другом.
+- Сейчас проект не поддерживает аутентификацию, `UDP ASSOCIATE` и `BIND`. При добавлении возможностей обновляйте README и это руководство.
 
-## Configuration
+## Настройки
 
-`-listen` / `LISTEN` configure the listener (default `0.0.0.0:1080`). `-upstream` / `UPSTREAM` configure an optional upstream SOCKS5 address (empty means direct dialing). Preserve these defaults unless a deliberate behavior change is documented.
+`-listen` / `LISTEN` задают адрес прослушивания (по умолчанию `0.0.0.0:1080`). `-upstream` / `UPSTREAM` задают необязательный адрес SOCKS5-прокси upstream (пустое значение означает прямое подключение). Сохраняйте значения по умолчанию, если изменение поведения не обосновано и не задокументировано.
 
-## Development commands
+## Команды разработки
 
-Run these from the repository root:
+Запускайте команды из корня репозитория:
 
 ```sh
 gofmt -w ./cmd ./internal
@@ -36,4 +36,4 @@ go build ./cmd/ltsocks
 go test ./...
 ```
 
-When changing protocol behavior, add focused tests for parsing, replies, and upstream exchanges. Keep tests deterministic and avoid external network dependencies.
+При изменении поведения протокола добавляйте отдельные тесты разбора сообщений, ответов и обмена с upstream. Тесты должны быть детерминированными и не зависеть от внешней сети.
