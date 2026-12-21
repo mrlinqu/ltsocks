@@ -22,9 +22,16 @@ At `info`, logs record server startup and successful target connections. `warn` 
 
 Build with `go build ./cmd/ltsocks`.
 
+## Prometheus metrics
+
+The server exposes Prometheus text-format metrics at `http://127.0.0.1:9090/metrics` by default. Configure the HTTP listener with `-metrics-listen` or `METRICS_LISTEN`; set it to an empty string with `-metrics-listen ""` to disable the endpoint. Bind to a reachable interface (for example `0.0.0.0:9090`) when Prometheus runs on another host or container, and restrict access at the network layer.
+
+Exported metrics are `ltsocks_connections_total`, `ltsocks_active_connections`, `ltsocks_handshakes_total`, `ltsocks_requests_total`, `ltsocks_bytes_transferred_total`, `ltsocks_connection_errors_total`, and `ltsocks_connection_duration_seconds`. They cover accepted and active connections, request outcomes by command, handshake results, transferred bytes by direction, connection failures by stage, and a histogram of connection lifetimes. The endpoint also includes standard Go runtime and process metrics. Application metric labels use fixed values and do not include client addresses or target hosts.
+
 ## Project layout
 
 - `cmd/ltsocks`: executable setup and command-line options.
 - `internal/socks5`: SOCKS5 server, protocol messages, upstream client, and traffic forwarding.
+- `internal/metrics`: Prometheus metric collection and the `/metrics` HTTP handler.
 
 The protocol package is internal to this module so its API can evolve with the server implementation.

@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/mrlinqu/ltsocks/internal/metrics"
 	"github.com/mrlinqu/ltsocks/internal/socks5"
 )
 
@@ -16,6 +18,7 @@ func main() {
 	listen := flag.String("listen", envOrDefault("LISTEN", "0.0.0.0:1080"), "TCP address to listen on (env: LISTEN)")
 	upstream := flag.String("upstream", envOrDefault("UPSTREAM", ""), "upstream SOCKS5 proxy address (env: UPSTREAM)")
 	logLevel := flag.String("log-level", envOrDefault("LOG_LEVEL", "info"), "minimum log level: debug, info, warn, or error (env: LOG_LEVEL)")
+	metricsListen := flag.String("metrics-listen", envOrDefault("METRICS_LISTEN", "127.0.0.1:9090"), "Prometheus metrics HTTP address; empty disables metrics (env: METRICS_LISTEN)")
 	flag.Parse()
 
 	level, err := parseLogLevel(*logLevel)
@@ -25,6 +28,25 @@ func main() {
 		os.Exit(2)
 	}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})))
+
+	metricsCollector := metrics.New()
+	if *metricsListen != "" {
+		metricsListener, err := net.Listen("tcp", *metricsListen)
+		if err != nil {
+			slog.Error("failed to listen for metrics", "address", *metricsListen, "error", err)
+			os.Exit(1)
+		}
+		metricsServer := &http.Server{
+			Handler:           metricsCollector.Handler(),
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		go func() {
+			if err := metricsServer.Serve(metricsListener); err != nil && err != http.ErrServerClosed {
+				slog.Error("metrics server stopped", "error", err)
+			}
+		}()
+		slog.Info("Prometheus metrics endpoint started", "address", *metricsListen, "path", "/metrics")
+	}
 
 	listener, err := net.Listen("tcp", *listen)
 	if err != nil {
@@ -36,6 +58,7 @@ func main() {
 	server := socks5.NewServer(socks5.Options{
 		UpstreamAddr: *upstream,
 		DialTimeout:  10 * time.Second,
+		Metrics:      metricsCollector,
 	})
 	slog.Info("SOCKS5 server started", "listen", *listen, "upstream", *upstream)
 	if err := server.Serve(listener); err != nil {

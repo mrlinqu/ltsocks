@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net"
 	"time"
+
+	"github.com/mrlinqu/ltsocks/internal/metrics"
 )
 
 const (
@@ -22,11 +24,13 @@ const (
 type Options struct {
 	UpstreamAddr string
 	DialTimeout  time.Duration
+	Metrics      *metrics.Metrics
 }
 
 // Server accepts SOCKS5 CONNECT requests and forwards their traffic.
 type Server struct {
 	options Options
+	metrics *metrics.Metrics
 }
 
 // NewServer creates a server. A zero DialTimeout uses a ten second timeout.
@@ -34,7 +38,10 @@ func NewServer(options Options) *Server {
 	if options.DialTimeout <= 0 {
 		options.DialTimeout = 10 * time.Second
 	}
-	return &Server{options: options}
+	if options.Metrics == nil {
+		options.Metrics = metrics.New()
+	}
+	return &Server{options: options, metrics: options.Metrics}
 }
 
 // Serve accepts connections until the listener returns an error.
@@ -44,23 +51,31 @@ func (s *Server) Serve(listener net.Listener) error {
 		if err != nil {
 			return fmt.Errorf("accept: %w", err)
 		}
+		s.metrics.ConnectionOpened()
 		go s.handle(conn)
 	}
 }
 
 func (s *Server) handle(client net.Conn) {
+	started := time.Now()
+	defer func() { s.metrics.ConnectionClosed(time.Since(started)) }()
 	defer client.Close()
 	remoteAddr := client.RemoteAddr().String()
 	localAddr := client.LocalAddr().String()
 	slog.Debug("client connected", "remote", remoteAddr, "local", localAddr)
 	if err := handshake(client); err != nil {
+		s.metrics.Handshake(false)
+		s.metrics.Error("handshake")
 		slog.Warn("SOCKS5 handshake failed", "remote", remoteAddr, "error", err)
 		return
 	}
+	s.metrics.Handshake(true)
 	slog.Debug("SOCKS5 handshake completed", "remote", remoteAddr, "method", "no_auth")
 
 	target, command, err := readRequest(client)
 	if err != nil {
+		s.metrics.Request("unknown", "failure")
+		s.metrics.Error("request")
 		slog.Warn("SOCKS5 request failed", "remote", remoteAddr, "error", err)
 		if isUnsupportedAddress(err) {
 			if replyErr := writeReply(client, replyAddressUnsupported); replyErr != nil {
@@ -70,7 +85,13 @@ func (s *Server) handle(client net.Conn) {
 		return
 	}
 	slog.Debug("SOCKS5 request received", "remote", remoteAddr, "command", commandName(command), "command_code", command, "target", target)
+	commandMetric := "unsupported"
+	if command == commandConnect {
+		commandMetric = "connect"
+	}
 	if command != commandConnect {
+		s.metrics.Request(commandMetric, "failure")
+		s.metrics.Error("request")
 		slog.Warn("unsupported SOCKS5 command", "remote", remoteAddr, "command", command)
 		if err := writeReply(client, replyCommandUnsupported); err != nil {
 			slog.Warn("failed to send command error reply", "remote", remoteAddr, "error", err)
@@ -81,6 +102,8 @@ func (s *Server) handle(client net.Conn) {
 	slog.Debug("dialing target", "target", target, "mode", dialMode(s.options.UpstreamAddr))
 	remote, err := s.dial(target)
 	if err != nil {
+		s.metrics.Request(commandMetric, "failure")
+		s.metrics.Error("dial")
 		if replyErr := writeReply(client, replyGeneralFailure); replyErr != nil {
 			slog.Warn("failed to send connection error reply", "remote", remoteAddr, "error", replyErr)
 		}
@@ -91,10 +114,13 @@ func (s *Server) handle(client net.Conn) {
 	slog.Info("target connected", "remote", remoteAddr, "target", target, "via_upstream", s.options.UpstreamAddr != "")
 
 	if err := writeReply(client, replySuccess); err != nil {
+		s.metrics.Request(commandMetric, "failure")
+		s.metrics.Error("reply")
 		slog.Error("failed to send SOCKS5 reply", "remote", remoteAddr, "error", err)
 		return
 	}
-	proxy(client, remote)
+	s.metrics.Request(commandMetric, "success")
+	proxy(client, remote, s.metrics)
 }
 
 func (s *Server) dial(target string) (net.Conn, error) {
@@ -104,11 +130,11 @@ func (s *Server) dial(target string) (net.Conn, error) {
 	return net.DialTimeout("tcp", target, s.options.DialTimeout)
 }
 
-func proxy(client, remote net.Conn) {
+func proxy(client, remote net.Conn, collector *metrics.Metrics) {
 	errors := make(chan error, 2)
 	copyDirection := func(direction string, dst, src net.Conn) {
 		started := time.Now()
-		bytesCopied, err := io.Copy(dst, src)
+		bytesCopied, err := io.Copy(metricsWriter{writer: dst, metrics: collector, direction: direction}, src)
 		if closeWriter, ok := dst.(interface{ CloseWrite() error }); ok {
 			if closeErr := closeWriter.CloseWrite(); err == nil {
 				err = closeErr
@@ -117,6 +143,7 @@ func proxy(client, remote net.Conn) {
 			_ = dst.Close()
 		}
 		if err != nil {
+			collector.Error("proxy")
 			slog.Warn("proxy direction ended with error", "direction", direction, "bytes", bytesCopied, "duration", time.Since(started), "error", err)
 		} else {
 			slog.Debug("proxy direction completed", "direction", direction, "bytes", bytesCopied, "duration", time.Since(started))
@@ -128,6 +155,18 @@ func proxy(client, remote net.Conn) {
 	for range 2 {
 		<-errors
 	}
+}
+
+type metricsWriter struct {
+	writer    net.Conn
+	metrics   *metrics.Metrics
+	direction string
+}
+
+func (w metricsWriter) Write(data []byte) (int, error) {
+	n, err := w.writer.Write(data)
+	w.metrics.BytesTransferred(w.direction, int64(n))
+	return n, err
 }
 
 func commandName(command byte) string {
