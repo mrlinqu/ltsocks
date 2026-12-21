@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mrlinqu/ltsocks/internal/buildinfo"
 	"github.com/mrlinqu/ltsocks/internal/metrics"
 	"github.com/mrlinqu/ltsocks/internal/socks5"
 )
@@ -19,7 +20,12 @@ func main() {
 	upstream := flag.String("upstream", envOrDefault("UPSTREAM", ""), "upstream SOCKS5 proxy address (env: UPSTREAM)")
 	logLevel := flag.String("log-level", envOrDefault("LOG_LEVEL", "info"), "minimum log level: debug, info, warn, or error (env: LOG_LEVEL)")
 	metricsListen := flag.String("metrics-listen", envOrDefault("METRICS_LISTEN", "127.0.0.1:9090"), "Prometheus metrics HTTP address; empty disables metrics (env: METRICS_LISTEN)")
+	showVersion := flag.Bool("version", false, "print build metadata and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Printf("%s version=%s commit=%s build_date=%s\n", buildinfo.ProjectID, buildinfo.Version, buildinfo.CommitSHA, buildinfo.BuildDate)
+		return
+	}
 
 	level, err := parseLogLevel(*logLevel)
 	if err != nil {
@@ -60,7 +66,9 @@ func main() {
 		DialTimeout:  10 * time.Second,
 		Metrics:      metricsCollector,
 	})
-	slog.Info("SOCKS5 server started", "listen", *listen, "upstream", *upstream)
+	slog.Info("SOCKS5 server started", "listen", *listen, "upstream", *upstream,
+		"project_id", buildinfo.ProjectID, "version", buildinfo.Version,
+		"commit_sha", buildinfo.CommitSHA, "build_date", buildinfo.BuildDate)
 	if err := server.Serve(listener); err != nil {
 		slog.Error("SOCKS5 server stopped", "error", err)
 		os.Exit(1)

@@ -11,6 +11,10 @@
 - `internal/socks5/protocol.go` содержит SOCKS5 handshake, разбор запросов клиента и формирование ответов.
 - `internal/socks5/upstream.go` содержит обмен с upstream SOCKS5-прокси.
 - `internal/metrics` содержит счётчики приложения и HTTP-обработчик формата Prometheus.
+- `internal/buildinfo` содержит linker-переменные метаданных сборки: ProjectID, Version, CommitSHA и BuildDate.
+- `Dockerfile` собирает статический бинарный файл в Go builder stage и запускает его из минимального `scratch`-образа.
+- `.github/workflows/container.yml` проверяет сборку контейнера для pull request и публикует multi-platform образ в GHCR при push в ветки и тегах версий.
+- `Makefile` содержит локальные команды сборки бинарного файла и Docker-образа.
 - `go.mod` задаёт канонический путь модуля: `github.com/mrlinqu/ltsocks`.
 
 Не размещайте логику командной строки в `internal/socks5`. Разбор и кодирование протокола должны находиться в `protocol.go`, обмен с upstream — в `upstream.go`. Добавляйте зависимости, только если в стандартной библиотеке нет подходящего решения.
@@ -36,9 +40,14 @@
 Запускайте команды из корня репозитория:
 
 ```sh
-gofmt -w ./cmd ./internal
-go build ./cmd/ltsocks
-go test ./...
+make fmt
+make build
+make test
+make docker-build
 ```
+
+Для публикации multi-platform образа в GHCR сначала выполните `docker login ghcr.io`, затем `make docker-push TAG=<tag>`. Workflow `.github/workflows/container.yml` выполняет сборку контейнера для pull request и публикует его при push в ветки или версии `vX.Y.Z`. Dockerfile собирает через vendored-зависимости; после обновления Go-модулей обязательно синхронизируйте `go.mod`, `go.sum` и `vendor/`.
+
+Метаданные бинарного файла встраиваются через `-ldflags -X` из Makefile и Docker build args. Сохраняйте linker-пути `github.com/mrlinqu/ltsocks/internal/buildinfo.*` синхронными с именами переменных в пакете. Не встраивайте полный текст коммита или другие потенциально объёмные данные; для диагностики достаточно ProjectID, Version, CommitSHA и BuildDate.
 
 При изменении поведения протокола добавляйте отдельные тесты разбора сообщений, ответов и обмена с upstream. Тесты должны быть детерминированными и не зависеть от внешней сети.
