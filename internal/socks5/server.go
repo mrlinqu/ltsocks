@@ -1,4 +1,4 @@
-// Package socks5 implements a small SOCKS5 CONNECT server without authentication.
+// Package socks5 implements a small SOCKS5 CONNECT server with optional authentication.
 package socks5
 
 import (
@@ -24,6 +24,7 @@ const (
 type Options struct {
 	UpstreamAddr string
 	DialTimeout  time.Duration
+	Users        map[string]string
 	Metrics      *metrics.Metrics
 }
 
@@ -41,6 +42,11 @@ func NewServer(options Options) *Server {
 	if options.Metrics == nil {
 		options.Metrics = metrics.New()
 	}
+	users := make(map[string]string, len(options.Users))
+	for username, password := range options.Users {
+		users[username] = password
+	}
+	options.Users = users
 	return &Server{options: options, metrics: options.Metrics}
 }
 
@@ -63,14 +69,29 @@ func (s *Server) handle(client net.Conn) {
 	remoteAddr := client.RemoteAddr().String()
 	localAddr := client.LocalAddr().String()
 	slog.Debug("client connected", "remote", remoteAddr, "local", localAddr)
-	if err := handshake(client); err != nil {
+	authAttempted, authSucceeded, err := handshake(client, s.options.Users)
+	if authAttempted {
+		s.metrics.AuthorizationAttempt(authSucceeded)
+		if authSucceeded {
+			slog.Info("SOCKS5 authorization succeeded", "remote", remoteAddr)
+		} else {
+			slog.Warn("SOCKS5 authorization failed", "remote", remoteAddr, "error", err)
+		}
+	}
+	if err != nil {
 		s.metrics.Handshake(false)
 		s.metrics.Error("handshake")
-		slog.Warn("SOCKS5 handshake failed", "remote", remoteAddr, "error", err)
+		if !authAttempted {
+			slog.Warn("SOCKS5 handshake failed", "remote", remoteAddr, "error", err)
+		}
 		return
 	}
 	s.metrics.Handshake(true)
-	slog.Debug("SOCKS5 handshake completed", "remote", remoteAddr, "method", "no_auth")
+	method := "no_auth"
+	if authAttempted {
+		method = "username_password"
+	}
+	slog.Debug("SOCKS5 handshake completed", "remote", remoteAddr, "method", method)
 
 	target, command, err := readRequest(client)
 	if err != nil {

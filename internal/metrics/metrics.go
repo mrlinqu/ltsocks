@@ -15,13 +15,14 @@ import (
 type Metrics struct {
 	registry *prometheus.Registry
 
-	connectionsTotal   prometheus.Counter
-	activeConnections  prometheus.Gauge
-	handshakes         *prometheus.CounterVec
-	requests           *prometheus.CounterVec
-	bytesTransferred   *prometheus.CounterVec
-	errors             *prometheus.CounterVec
-	connectionDuration prometheus.Histogram
+	connectionsTotal      prometheus.Counter
+	activeConnections     prometheus.Gauge
+	authorizationAttempts *prometheus.CounterVec
+	handshakes            *prometheus.CounterVec
+	requests              *prometheus.CounterVec
+	bytesTransferred      *prometheus.CounterVec
+	errors                *prometheus.CounterVec
+	connectionDuration    prometheus.Histogram
 }
 
 // New creates and registers the application's Prometheus collectors.
@@ -37,6 +38,10 @@ func New() *Metrics {
 			Name: "ltsocks_active_connections",
 			Help: "Current client connections being handled.",
 		}),
+		authorizationAttempts: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "ltsocks_authorization_attempts_total",
+			Help: "SOCKS5 username/password authentication outcomes.",
+		}, []string{"result"}),
 		handshakes: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "ltsocks_handshakes_total",
 			Help: "SOCKS5 method negotiation outcomes.",
@@ -64,13 +69,25 @@ func New() *Metrics {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.connectionsTotal,
 		m.activeConnections,
+		m.authorizationAttempts,
 		m.handshakes,
 		m.requests,
 		m.bytesTransferred,
 		m.errors,
 		m.connectionDuration,
 	)
+	m.authorizationAttempts.WithLabelValues("success")
+	m.authorizationAttempts.WithLabelValues("failure")
 	return m
+}
+
+// AuthorizationAttempt records the outcome of a username/password attempt.
+func (m *Metrics) AuthorizationAttempt(success bool) {
+	result := "failure"
+	if success {
+		result = "success"
+	}
+	m.authorizationAttempts.WithLabelValues(result).Inc()
 }
 
 // ConnectionOpened tracks a newly accepted client connection.

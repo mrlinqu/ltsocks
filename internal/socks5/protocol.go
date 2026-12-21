@@ -1,6 +1,7 @@
 package socks5
 
 import (
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -10,34 +11,99 @@ import (
 )
 
 const (
-	addressIPv4   = 0x01
-	addressDomain = 0x03
-	addressIPv6   = 0x04
+	addressIPv4    = 0x01
+	addressDomain  = 0x03
+	addressIPv6    = 0x04
+	methodNoAuth   = 0x00
+	methodUserPass = 0x02
 )
 
 var errUnsupportedAddress = errors.New("unsupported SOCKS5 address type")
 
 func isUnsupportedAddress(err error) bool { return errors.Is(err, errUnsupportedAddress) }
 
-func handshake(conn net.Conn) error {
+func handshake(conn net.Conn, users map[string]string) (attempted, succeeded bool, err error) {
 	header := make([]byte, 2)
 	if _, err := io.ReadFull(conn, header); err != nil {
-		return err
+		return false, false, err
 	}
 	if header[0] != version {
-		return fmt.Errorf("unsupported version: %d", header[0])
+		return false, false, fmt.Errorf("unsupported version: %d", header[0])
 	}
 	methods := make([]byte, int(header[1]))
 	if _, err := io.ReadFull(conn, methods); err != nil {
-		return err
+		return false, false, err
+	}
+
+	requireAuth := len(users) > 0
+	wantedMethod := byte(methodNoAuth)
+	if requireAuth {
+		wantedMethod = methodUserPass
 	}
 	for _, method := range methods {
-		if method == 0x00 {
-			return writeAll(conn, []byte{version, 0x00})
+		if method == wantedMethod {
+			if err := writeAll(conn, []byte{version, wantedMethod}); err != nil {
+				return requireAuth, false, err
+			}
+			if !requireAuth {
+				return false, true, nil
+			}
+			err := authenticate(conn, users)
+			return true, err == nil, err
 		}
 	}
-	_ = writeAll(conn, []byte{version, 0xff})
-	return errors.New("client did not offer no-authentication method")
+	if err := writeAll(conn, []byte{version, 0xff}); err != nil {
+		return requireAuth, false, err
+	}
+	if requireAuth {
+		return true, false, errors.New("client did not offer username/password authentication")
+	}
+	return false, false, errors.New("client did not offer no-authentication method")
+}
+
+func authenticate(conn net.Conn, users map[string]string) error {
+	fail := func(err error) error {
+		if replyErr := writeAll(conn, []byte{0x01, 0x01}); replyErr != nil {
+			return fmt.Errorf("%w (failed to send authentication response: %v)", err, replyErr)
+		}
+		return err
+	}
+
+	header := make([]byte, 2)
+	if _, err := io.ReadFull(conn, header); err != nil {
+		return fail(fmt.Errorf("read username/password request: %w", err))
+	}
+	if header[0] != 0x01 {
+		return fail(fmt.Errorf("unsupported username/password version: %d", header[0]))
+	}
+	if header[1] == 0 {
+		return fail(errors.New("empty username"))
+	}
+	username := make([]byte, int(header[1]))
+	if _, err := io.ReadFull(conn, username); err != nil {
+		return fail(fmt.Errorf("read username: %w", err))
+	}
+	passwordLength := []byte{0}
+	if _, err := io.ReadFull(conn, passwordLength); err != nil {
+		return fail(fmt.Errorf("read password length: %w", err))
+	}
+	if passwordLength[0] == 0 {
+		return fail(errors.New("empty password"))
+	}
+	password := make([]byte, int(passwordLength[0]))
+	if _, err := io.ReadFull(conn, password); err != nil {
+		return fail(fmt.Errorf("read password: %w", err))
+	}
+
+	expectedPassword, knownUser := users[string(username)]
+	passwordMatches := subtle.ConstantTimeCompare(password, []byte(expectedPassword))
+	if !knownUser || passwordMatches != 1 {
+		return fail(errors.New("invalid username or password"))
+	}
+	if err := writeAll(conn, []byte{0x01, 0x00}); err != nil {
+		return fmt.Errorf("send successful authentication response: %w", err)
+	}
+	return nil
 }
 
 func readRequest(conn net.Conn) (target string, command byte, err error) {

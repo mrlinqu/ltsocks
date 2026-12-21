@@ -1,6 +1,6 @@
 # ltsocks
 
-`ltsocks` is a lightweight SOCKS5 TCP proxy. It supports the SOCKS5 no-authentication method and the `CONNECT` command, with either direct connections or forwarding through another SOCKS5 proxy.
+`ltsocks` is a lightweight SOCKS5 TCP proxy. It supports SOCKS5 username/password authentication (RFC 1929) when credentials are configured, the no-authentication method otherwise, and the `CONNECT` command with either direct connections or forwarding through another SOCKS5 proxy.
 
 ## Run
 
@@ -14,7 +14,29 @@ To use an upstream proxy:
 go run ./cmd/ltsocks -listen 0.0.0.0:1080 -upstream 127.0.0.1:9050
 ```
 
-Options can also be set with `LISTEN`, `UPSTREAM`, and `LOG_LEVEL` environment variables. Command-line flags take precedence. The default listen address is `0.0.0.0:1080`; the default upstream is empty (direct dialing).
+Enable client authentication with a users file using `-users-file` or `SOCKS5_USERS_FILE`. The file contains one `username:password` entry per line:
+
+```sh
+alice:secret-password
+bob:token:with:colons
+```
+
+The first colon separates username from password, so passwords may contain colons. Usernames cannot contain colons. Blank lines are ignored; names and passwords must be non-empty and at most 255 bytes. Values are not trimmed, and duplicate usernames are rejected. If a users file is configured, clients must authenticate and no-auth negotiation is rejected. Without a users file, the server accepts no-auth clients.
+
+For example, `go run ./cmd/ltsocks -users-file ./users.txt` loads credentials at startup. In Docker, mount the file read-only as a secret and set `SOCKS5_USERS_FILE` to its container path. Do not copy the credentials file into the image:
+
+```sh
+docker run --rm -p 1080:1080 -p 9090:9090 \
+  --mount type=bind,src=/secure/ltsocks-users,dst=/run/secrets/ltsocks-users,readonly \
+  -e SOCKS5_USERS_FILE=/run/secrets/ltsocks-users \
+  ghcr.io/mrlinqu/ltsocks:latest
+```
+
+SOCKS5 username/password authentication does not encrypt credentials on the TCP connection; use it on a trusted network or protect the connection with an encrypted tunnel.
+
+All credential authentication attempts are logged with the client address and outcome. Credential values are never logged. Prometheus exports `ltsocks_authorization_attempts_total{result="success|failure"}`.
+
+Options can also be set with `LISTEN`, `UPSTREAM`, `SOCKS5_USERS_FILE`, and `LOG_LEVEL` environment variables. Command-line flags take precedence. The default listen address is `0.0.0.0:1080`; the default upstream is empty (direct dialing); authentication is disabled unless a users file is configured.
 
 Logs are JSON objects written to stdout and include a timestamp and level. Set the minimum level with `-log-level` or `LOG_LEVEL`: `debug`, `info` (default), `warn`, or `error`. For example, `-log-level warn` emits warnings and errors.
 
@@ -41,7 +63,7 @@ To build and push a multi-platform image manually, log in to `ghcr.io` first, th
 
 The server exposes Prometheus text-format metrics at `http://127.0.0.1:9090/metrics` by default. Configure the HTTP listener with `-metrics-listen` or `METRICS_LISTEN`; set it to an empty string with `-metrics-listen ""` to disable the endpoint. Bind to a reachable interface (for example `0.0.0.0:9090`) when Prometheus runs on another host or container, and restrict access at the network layer.
 
-Exported metrics are `ltsocks_connections_total`, `ltsocks_active_connections`, `ltsocks_handshakes_total`, `ltsocks_requests_total`, `ltsocks_bytes_transferred_total`, `ltsocks_connection_errors_total`, and `ltsocks_connection_duration_seconds`. They cover accepted and active connections, request outcomes by command, handshake results, transferred bytes by direction, connection failures by stage, and a histogram of connection lifetimes. The endpoint also includes standard Go runtime and process metrics. Application metric labels use fixed values and do not include client addresses or target hosts.
+Exported metrics are `ltsocks_connections_total`, `ltsocks_active_connections`, `ltsocks_authorization_attempts_total`, `ltsocks_handshakes_total`, `ltsocks_requests_total`, `ltsocks_bytes_transferred_total`, `ltsocks_connection_errors_total`, and `ltsocks_connection_duration_seconds`. They cover accepted and active connections, authentication outcomes, handshake results, request outcomes by command, transferred bytes by direction, connection failures by stage, and a histogram of connection lifetimes. The endpoint also includes standard Go runtime and process metrics. Application metric labels use fixed values and do not include client addresses, usernames, or target hosts.
 
 ## Project layout
 

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mrlinqu/ltsocks/internal/buildinfo"
+	"github.com/mrlinqu/ltsocks/internal/config"
 	"github.com/mrlinqu/ltsocks/internal/metrics"
 	"github.com/mrlinqu/ltsocks/internal/socks5"
 )
@@ -18,6 +19,7 @@ import (
 func main() {
 	listen := flag.String("listen", envOrDefault("LISTEN", "0.0.0.0:1080"), "TCP address to listen on (env: LISTEN)")
 	upstream := flag.String("upstream", envOrDefault("UPSTREAM", ""), "upstream SOCKS5 proxy address (env: UPSTREAM)")
+	usersFile := flag.String("users-file", envOrDefault("SOCKS5_USERS_FILE", ""), "path to username:password file (env: SOCKS5_USERS_FILE; empty disables authentication)")
 	logLevel := flag.String("log-level", envOrDefault("LOG_LEVEL", "info"), "minimum log level: debug, info, warn, or error (env: LOG_LEVEL)")
 	metricsListen := flag.String("metrics-listen", envOrDefault("METRICS_LISTEN", "127.0.0.1:9090"), "Prometheus metrics HTTP address; empty disables metrics (env: METRICS_LISTEN)")
 	showVersion := flag.Bool("version", false, "print build metadata and exit")
@@ -34,6 +36,14 @@ func main() {
 		os.Exit(2)
 	}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})))
+	var users map[string]string
+	if *usersFile != "" {
+		users, err = config.LoadUsersFile(*usersFile)
+		if err != nil {
+			slog.Error("failed to load SOCKS5 users file", "path", *usersFile, "error", err)
+			os.Exit(2)
+		}
+	}
 
 	metricsCollector := metrics.New()
 	if *metricsListen != "" {
@@ -64,9 +74,11 @@ func main() {
 	server := socks5.NewServer(socks5.Options{
 		UpstreamAddr: *upstream,
 		DialTimeout:  10 * time.Second,
+		Users:        users,
 		Metrics:      metricsCollector,
 	})
 	slog.Info("SOCKS5 server started", "listen", *listen, "upstream", *upstream,
+		"authentication_required", len(users) > 0, "authentication_user_count", len(users),
 		"project_id", buildinfo.ProjectID, "version", buildinfo.Version,
 		"commit_sha", buildinfo.CommitSHA, "build_date", buildinfo.BuildDate)
 	if err := server.Serve(listener); err != nil {
