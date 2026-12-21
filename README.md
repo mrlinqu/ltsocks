@@ -21,7 +21,7 @@ alice:secret-password
 bob:token:with:colons
 ```
 
-The first colon separates username from password, so passwords may contain colons. Usernames cannot contain colons. Blank lines are ignored; names and passwords must be non-empty and at most 255 bytes. Values are not trimmed, and duplicate usernames are rejected. If a users file is configured, clients must authenticate and no-auth negotiation is rejected. Without a users file, the server accepts no-auth clients.
+The first colon separates username from password, so passwords may contain colons. Usernames cannot contain colons. Blank lines are ignored; names and passwords must be non-empty and at most 255 bytes. Values are not trimmed, and duplicate usernames are rejected. If a users file is configured, clients must authenticate and no-auth negotiation is rejected. An empty file (or a file containing only blank lines) produces a warning and the server continues to run, but authentication remains required, so no client can connect until the file contains a valid user. Without a users file, the server accepts no-auth clients.
 
 For example, `go run ./cmd/ltsocks -users-file ./users.txt` loads credentials at startup. In Docker, mount the file read-only as a secret and set `SOCKS5_USERS_FILE` to its container path. Do not copy the credentials file into the image:
 

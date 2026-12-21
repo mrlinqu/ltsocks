@@ -25,6 +25,7 @@ type Options struct {
 	UpstreamAddr string
 	DialTimeout  time.Duration
 	Users        map[string]string
+	RequireAuth  bool
 	Metrics      *metrics.Metrics
 }
 
@@ -47,6 +48,7 @@ func NewServer(options Options) *Server {
 		users[username] = password
 	}
 	options.Users = users
+	options.RequireAuth = options.RequireAuth || len(users) > 0
 	return &Server{options: options, metrics: options.Metrics}
 }
 
@@ -69,7 +71,7 @@ func (s *Server) handle(client net.Conn) {
 	remoteAddr := client.RemoteAddr().String()
 	localAddr := client.LocalAddr().String()
 	slog.Debug("client connected", "remote", remoteAddr, "local", localAddr)
-	authAttempted, authSucceeded, err := handshake(client, s.options.Users)
+	authAttempted, authSucceeded, err := handshake(client, s.options.Users, s.options.RequireAuth)
 	if authAttempted {
 		s.metrics.AuthorizationAttempt(authSucceeded)
 		if authSucceeded {

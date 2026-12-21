@@ -38,8 +38,5 @@ func LoadUsersFile(path string) (map[string]string, error) {
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("read users file: %w", err)
 	}
-	if len(users) == 0 {
-		return nil, fmt.Errorf("users file contains no users")
-	}
 	return users, nil
 }

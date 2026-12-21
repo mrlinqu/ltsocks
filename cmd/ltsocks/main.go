@@ -43,6 +43,9 @@ func main() {
 			slog.Error("failed to load SOCKS5 users file", "path", *usersFile, "error", err)
 			os.Exit(2)
 		}
+		if len(users) == 0 {
+			slog.Warn("SOCKS5 users file is empty; authentication is required but no user can authenticate", "path", *usersFile)
+		}
 	}
 
 	metricsCollector := metrics.New()
@@ -75,10 +78,11 @@ func main() {
 		UpstreamAddr: *upstream,
 		DialTimeout:  10 * time.Second,
 		Users:        users,
+		RequireAuth:  *usersFile != "",
 		Metrics:      metricsCollector,
 	})
 	slog.Info("SOCKS5 server started", "listen", *listen, "upstream", *upstream,
-		"authentication_required", len(users) > 0, "authentication_user_count", len(users),
+		"authentication_required", *usersFile != "", "authentication_user_count", len(users),
 		"project_id", buildinfo.ProjectID, "version", buildinfo.Version,
 		"commit_sha", buildinfo.CommitSHA, "build_date", buildinfo.BuildDate)
 	if err := server.Serve(listener); err != nil {

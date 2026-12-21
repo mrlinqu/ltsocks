@@ -22,7 +22,7 @@ var errUnsupportedAddress = errors.New("unsupported SOCKS5 address type")
 
 func isUnsupportedAddress(err error) bool { return errors.Is(err, errUnsupportedAddress) }
 
-func handshake(conn net.Conn, users map[string]string) (attempted, succeeded bool, err error) {
+func handshake(conn net.Conn, users map[string]string, requireAuth bool) (attempted, succeeded bool, err error) {
 	header := make([]byte, 2)
 	if _, err := io.ReadFull(conn, header); err != nil {
 		return false, false, err
@@ -35,7 +35,6 @@ func handshake(conn net.Conn, users map[string]string) (attempted, succeeded boo
 		return false, false, err
 	}
 
-	requireAuth := len(users) > 0
 	wantedMethod := byte(methodNoAuth)
 	if requireAuth {
 		wantedMethod = methodUserPass
