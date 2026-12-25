@@ -66,11 +66,12 @@ func handshake(conn net.Conn, users map[string]string, requireAuth bool) (handsh
 }
 
 func authenticate(conn net.Conn, users map[string]string) (string, error) {
+	var username []byte
 	fail := func(err error) (string, error) {
 		if replyErr := writeAll(conn, []byte{0x01, 0x01}); replyErr != nil {
-			return "", fmt.Errorf("%w (failed to send authentication response: %v)", err, replyErr)
+			return string(username), fmt.Errorf("%w (failed to send authentication response: %v)", err, replyErr)
 		}
-		return "", err
+		return string(username), err
 	}
 
 	header := make([]byte, 2)
@@ -83,7 +84,7 @@ func authenticate(conn net.Conn, users map[string]string) (string, error) {
 	if header[1] == 0 {
 		return fail(errors.New("empty username"))
 	}
-	username := make([]byte, int(header[1]))
+	username = make([]byte, int(header[1]))
 	if _, err := io.ReadFull(conn, username); err != nil {
 		return fail(fmt.Errorf("read username: %w", err))
 	}
@@ -105,7 +106,7 @@ func authenticate(conn net.Conn, users map[string]string) (string, error) {
 		return fail(errors.New("invalid username or password"))
 	}
 	if err := writeAll(conn, []byte{0x01, 0x00}); err != nil {
-		return "", fmt.Errorf("send successful authentication response: %w", err)
+		return string(username), fmt.Errorf("send successful authentication response: %w", err)
 	}
 	return string(username), nil
 }
