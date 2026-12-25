@@ -20,19 +20,24 @@ const (
 
 var errUnsupportedAddress = errors.New("unsupported SOCKS5 address type")
 
+type handshakeResult struct {
+	authAttempted bool
+	username      string
+}
+
 func isUnsupportedAddress(err error) bool { return errors.Is(err, errUnsupportedAddress) }
 
-func handshake(conn net.Conn, users map[string]string, requireAuth bool) (attempted, succeeded bool, err error) {
+func handshake(conn net.Conn, users map[string]string, requireAuth bool) (handshakeResult, error) {
 	header := make([]byte, 2)
 	if _, err := io.ReadFull(conn, header); err != nil {
-		return false, false, err
+		return handshakeResult{}, err
 	}
 	if header[0] != version {
-		return false, false, fmt.Errorf("unsupported version: %d", header[0])
+		return handshakeResult{}, fmt.Errorf("unsupported version: %d", header[0])
 	}
 	methods := make([]byte, int(header[1]))
 	if _, err := io.ReadFull(conn, methods); err != nil {
-		return false, false, err
+		return handshakeResult{}, err
 	}
 
 	wantedMethod := byte(methodNoAuth)
@@ -42,30 +47,30 @@ func handshake(conn net.Conn, users map[string]string, requireAuth bool) (attemp
 	for _, method := range methods {
 		if method == wantedMethod {
 			if err := writeAll(conn, []byte{version, wantedMethod}); err != nil {
-				return requireAuth, false, err
+				return handshakeResult{authAttempted: requireAuth}, err
 			}
 			if !requireAuth {
-				return false, true, nil
+				return handshakeResult{}, nil
 			}
-			err := authenticate(conn, users)
-			return true, err == nil, err
+			username, err := authenticate(conn, users)
+			return handshakeResult{authAttempted: true, username: username}, err
 		}
 	}
 	if err := writeAll(conn, []byte{version, 0xff}); err != nil {
-		return requireAuth, false, err
+		return handshakeResult{authAttempted: requireAuth}, err
 	}
 	if requireAuth {
-		return true, false, errors.New("client did not offer username/password authentication")
+		return handshakeResult{authAttempted: true}, errors.New("client did not offer username/password authentication")
 	}
-	return false, false, errors.New("client did not offer no-authentication method")
+	return handshakeResult{}, errors.New("client did not offer no-authentication method")
 }
 
-func authenticate(conn net.Conn, users map[string]string) error {
-	fail := func(err error) error {
+func authenticate(conn net.Conn, users map[string]string) (string, error) {
+	fail := func(err error) (string, error) {
 		if replyErr := writeAll(conn, []byte{0x01, 0x01}); replyErr != nil {
-			return fmt.Errorf("%w (failed to send authentication response: %v)", err, replyErr)
+			return "", fmt.Errorf("%w (failed to send authentication response: %v)", err, replyErr)
 		}
-		return err
+		return "", err
 	}
 
 	header := make([]byte, 2)
@@ -100,9 +105,9 @@ func authenticate(conn net.Conn, users map[string]string) error {
 		return fail(errors.New("invalid username or password"))
 	}
 	if err := writeAll(conn, []byte{0x01, 0x00}); err != nil {
-		return fmt.Errorf("send successful authentication response: %w", err)
+		return "", fmt.Errorf("send successful authentication response: %w", err)
 	}
-	return nil
+	return string(username), nil
 }
 
 func readRequest(conn net.Conn) (target string, command byte, err error) {

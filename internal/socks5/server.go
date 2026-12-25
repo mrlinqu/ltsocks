@@ -68,46 +68,43 @@ func (s *Server) handle(client net.Conn) {
 	started := time.Now()
 	defer func() { s.metrics.ConnectionClosed(time.Since(started)) }()
 	defer client.Close()
-	remoteAddr := client.RemoteAddr().String()
+	clientAddr := client.RemoteAddr().String()
 	localAddr := client.LocalAddr().String()
-	slog.Debug("client connected", "remote", remoteAddr, "local", localAddr)
-	authAttempted, authSucceeded, err := handshake(client, s.options.Users, s.options.RequireAuth)
-	if authAttempted {
-		s.metrics.AuthorizationAttempt(authSucceeded)
-		if authSucceeded {
-			slog.Info("SOCKS5 authorization succeeded", "remote", remoteAddr)
-		} else {
-			slog.Warn("SOCKS5 authorization failed", "remote", remoteAddr, "error", err)
+	slog.Debug("client connected", "client", clientAddr, "local", localAddr)
+	handshakeState, err := handshake(client, s.options.Users, s.options.RequireAuth)
+	if handshakeState.authAttempted {
+		s.metrics.AuthorizationAttempt(err == nil)
+		if err != nil {
+			slog.Warn("SOCKS5 authorization failed", clientLogAttrs(clientAddr, "", "error", err)...)
 		}
 	}
 	if err != nil {
 		s.metrics.Handshake(false)
 		s.metrics.Error("handshake")
-		if !authAttempted {
-			slog.Warn("SOCKS5 handshake failed", "remote", remoteAddr, "error", err)
+		if !handshakeState.authAttempted {
+			slog.Warn("SOCKS5 handshake failed", clientLogAttrs(clientAddr, "", "error", err)...)
 		}
 		return
 	}
 	s.metrics.Handshake(true)
-	method := "no_auth"
-	if authAttempted {
-		method = "username_password"
+	username := handshakeState.username
+	if username == "" {
+		slog.Debug("SOCKS5 handshake completed", "client", clientAddr, "method", "no_auth")
 	}
-	slog.Debug("SOCKS5 handshake completed", "remote", remoteAddr, "method", method)
 
 	target, command, err := readRequest(client)
 	if err != nil {
 		s.metrics.Request("unknown", "failure")
 		s.metrics.Error("request")
-		slog.Warn("SOCKS5 request failed", "remote", remoteAddr, "error", err)
+		slog.Warn("SOCKS5 request failed", clientLogAttrs(clientAddr, username, "error", err)...)
 		if isUnsupportedAddress(err) {
 			if replyErr := writeReply(client, replyAddressUnsupported); replyErr != nil {
-				slog.Warn("failed to send address error reply", "remote", remoteAddr, "error", replyErr)
+				slog.Warn("failed to send address error reply", clientLogAttrs(clientAddr, username, "error", replyErr)...)
 			}
 		}
 		return
 	}
-	slog.Debug("SOCKS5 request received", "remote", remoteAddr, "command", commandName(command), "command_code", command, "target", target)
+	slog.Debug("SOCKS5 request received", clientLogAttrs(clientAddr, username, "command", commandName(command), "command_code", command, "target", target)...)
 	commandMetric := "unsupported"
 	if command == commandConnect {
 		commandMetric = "connect"
@@ -115,35 +112,43 @@ func (s *Server) handle(client net.Conn) {
 	if command != commandConnect {
 		s.metrics.Request(commandMetric, "failure")
 		s.metrics.Error("request")
-		slog.Warn("unsupported SOCKS5 command", "remote", remoteAddr, "command", command)
+		slog.Warn("unsupported SOCKS5 command", clientLogAttrs(clientAddr, username, "command", command)...)
 		if err := writeReply(client, replyCommandUnsupported); err != nil {
-			slog.Warn("failed to send command error reply", "remote", remoteAddr, "error", err)
+			slog.Warn("failed to send command error reply", clientLogAttrs(clientAddr, username, "error", err)...)
 		}
 		return
 	}
 
-	slog.Debug("dialing target", "target", target, "mode", dialMode(s.options.UpstreamAddr))
+	slog.Debug("dialing target", clientLogAttrs(clientAddr, username, "target", target, "mode", dialMode(s.options.UpstreamAddr))...)
 	remote, err := s.dial(target)
 	if err != nil {
 		s.metrics.Request(commandMetric, "failure")
 		s.metrics.Error("dial")
 		if replyErr := writeReply(client, replyGeneralFailure); replyErr != nil {
-			slog.Warn("failed to send connection error reply", "remote", remoteAddr, "error", replyErr)
+			slog.Warn("failed to send connection error reply", clientLogAttrs(clientAddr, username, "error", replyErr)...)
 		}
-		slog.Warn("target connection failed", "target", target, "error", err)
+		slog.Warn("target connection failed", clientLogAttrs(clientAddr, username, "target", target, "error", err)...)
 		return
 	}
 	defer remote.Close()
-	slog.Info("target connected", "remote", remoteAddr, "target", target, "via_upstream", s.options.UpstreamAddr != "")
+	slog.Info("target connected", clientLogAttrs(clientAddr, username, "target", target, "via_upstream", s.options.UpstreamAddr != "")...)
 
 	if err := writeReply(client, replySuccess); err != nil {
 		s.metrics.Request(commandMetric, "failure")
 		s.metrics.Error("reply")
-		slog.Error("failed to send SOCKS5 reply", "remote", remoteAddr, "error", err)
+		slog.Error("failed to send SOCKS5 reply", clientLogAttrs(clientAddr, username, "error", err)...)
 		return
 	}
 	s.metrics.Request(commandMetric, "success")
-	proxy(client, remote, s.metrics)
+	proxy(client, remote, s.metrics, clientAddr, username)
+}
+
+func clientLogAttrs(clientAddr, username string, extra ...any) []any {
+	attrs := []any{"client", clientAddr}
+	if username != "" {
+		attrs = append(attrs, "username", username)
+	}
+	return append(attrs, extra...)
 }
 
 func (s *Server) dial(target string) (net.Conn, error) {
@@ -153,7 +158,7 @@ func (s *Server) dial(target string) (net.Conn, error) {
 	return net.DialTimeout("tcp", target, s.options.DialTimeout)
 }
 
-func proxy(client, remote net.Conn, collector *metrics.Metrics) {
+func proxy(client, remote net.Conn, collector *metrics.Metrics, clientAddr, username string) {
 	errors := make(chan error, 2)
 	copyDirection := func(direction string, dst, src net.Conn) {
 		started := time.Now()
@@ -167,9 +172,9 @@ func proxy(client, remote net.Conn, collector *metrics.Metrics) {
 		}
 		if err != nil {
 			collector.Error("proxy")
-			slog.Warn("proxy direction ended with error", "direction", direction, "bytes", bytesCopied, "duration", time.Since(started), "error", err)
+			slog.Warn("proxy direction ended with error", clientLogAttrs(clientAddr, username, "direction", direction, "bytes", bytesCopied, "duration", time.Since(started), "error", err)...)
 		} else {
-			slog.Debug("proxy direction completed", "direction", direction, "bytes", bytesCopied, "duration", time.Since(started))
+			slog.Debug("proxy direction completed", clientLogAttrs(clientAddr, username, "direction", direction, "bytes", bytesCopied, "duration", time.Since(started))...)
 		}
 		errors <- err
 	}

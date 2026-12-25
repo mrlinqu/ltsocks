@@ -34,7 +34,7 @@ docker run --rm -p 1080:1080 -p 9090:9090 \
 
 SOCKS5 username/password authentication does not encrypt credentials on the TCP connection; use it on a trusted network or protect the connection with an encrypted tunnel.
 
-All credential authentication attempts are logged with the client address and outcome. Credential values are never logged. Prometheus exports `ltsocks_authorization_attempts_total{result="success|failure"}`.
+Failed authentication attempts are logged with the client address. There is no separate success-authentication log; after a successful login, subsequent connection logs include the authenticated `username`. Credential values are never logged. Prometheus counts both outcomes in `ltsocks_authorization_attempts_total{result="success|failure"}`.
 
 Options can also be set with `LISTEN`, `UPSTREAM`, `SOCKS5_USERS_FILE`, and `LOG_LEVEL` environment variables. Command-line flags take precedence. The default listen address is `0.0.0.0:1080`; the default upstream is empty (direct dialing); authentication is disabled unless a users file is configured.
 
